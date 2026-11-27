@@ -27,9 +27,11 @@ class SingleFlightDeduplicator<K, V> {
         }
         return try {
             val value = supplier()
+            inFlight.remove(key, newFuture)
             newFuture.complete(value)
             value
         } catch (t: Throwable) {
+            inFlight.remove(key, newFuture)
             newFuture.completeExceptionally(t)
             throw t
         } finally {
@@ -46,9 +48,11 @@ class SingleFlightDeduplicator<K, V> {
         }
         return try {
             val value = supplier()
+            inFlight.remove(key, newFuture)
             newFuture.complete(value)
             value
         } catch (t: Throwable) {
+            inFlight.remove(key, newFuture)
             newFuture.completeExceptionally(t)
             throw t
         } finally {

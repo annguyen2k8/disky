@@ -102,8 +102,10 @@ class AppMetadataCache(
                             cache[packageName] = meta
                         }
                     }
+                    inFlight.remove(packageName, newFuture)
                     newFuture.complete(loaded)
                 } catch (t: Throwable) {
+                    inFlight.remove(packageName, newFuture)
                     newFuture.completeExceptionally(t)
                 } finally {
                     inFlight.remove(packageName, newFuture)

@@ -5,11 +5,17 @@ import android.content.Intent
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import de.felixnuesse.disky.R
 import de.felixnuesse.disky.background.ScanService.Companion.SCAN_PROGRESSED
+import de.felixnuesse.disky.scanner.ScanConfig
 import de.felixnuesse.disky.scanner.ScannerCallback
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
-class UpdateCallback(private var mContext: Context) : ScannerCallback {
+class UpdateCallback(
+    private var mContext: Context,
+    private val throttleIntervalMs: Long = ScanConfig().progressThrottleMs
+) : ScannerCallback {
+
+    constructor(mContext: Context) : this(mContext, ScanConfig().progressThrottleMs)
 
     private var notificationUtils = NotificationUtils(mContext)
     private val processedSize = AtomicLong(0L)
@@ -20,10 +26,6 @@ class UpdateCallback(private var mContext: Context) : ScannerCallback {
     private val foundLeafLastAction = AtomicLong(System.currentTimeMillis())
     private val currentlyScanningLastAction = AtomicLong(System.currentTimeMillis())
 
-    companion object {
-        private const val THROTTLE_INTERVAL_MS = 150L
-    }
-
     override fun setMaxSize(totalSpace: Long) {
         maxSize = totalSpace
     }
@@ -31,7 +33,7 @@ class UpdateCallback(private var mContext: Context) : ScannerCallback {
     override fun currentlyScanning(item: String) {
         val now = System.currentTimeMillis()
         val prev = currentlyScanningLastAction.get()
-        if ((now - prev) < THROTTLE_INTERVAL_MS || !currentlyScanningLastAction.compareAndSet(prev, now)) {
+        if ((now - prev) < throttleIntervalMs || !currentlyScanningLastAction.compareAndSet(prev, now)) {
             return
         }
 
@@ -55,7 +57,7 @@ class UpdateCallback(private var mContext: Context) : ScannerCallback {
         val now = System.currentTimeMillis()
         val prevTime = foundLeafLastAction.get()
 
-        if (perc != 100 && (now - prevTime) < THROTTLE_INTERVAL_MS) {
+        if (perc != 100 && (now - prevTime) < throttleIntervalMs) {
             return
         }
         if (perc != 100 && !foundLeafLastAction.compareAndSet(prevTime, now)) {

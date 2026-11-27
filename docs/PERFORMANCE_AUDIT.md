@@ -408,3 +408,44 @@ Evaluation of optimization techniques by practical fit for Disky:
 | **Phase 2: Core Scanning & UI Throughput** | 1. Remove recursive `getParentPath()` and eager `Uri.fromFile()` from `FsScanner` hot path; pass `File`/`Path` directly and construct `Uri` lazily in UI.<br>2. Add symlink detection (`Files.isSymbolicLink`) and remove per-node `scanDate`.<br>3. Fix `getCalculatedSize(true)` & `mergePartialTree()`, and remove redundant Main-Thread recalculation.<br>4. Optimize `AppScanner` (`ConcurrentLinkedQueue`, drop `GET_META_DATA`, overlap with `FsScanner`). | **P1** | Measurable reduction in heap allocations, GC pauses, and total `Scanner.scan()` wall-clock time via benchmarks. |
 | **Phase 3: Caching Architecture & UI Smoothness** | 1. Implement `AppMetadataCache` (`LruCache`) for `RecyclerViewAdapter` (label, icon, enabled).<br>2. Add Single-Flight deduplication in `ScanService`/`Scanner`.<br>3. Fix `SortingUtils` double-reverse and migrate `RecyclerViewAdapter` to `DiffUtil`.<br>4. Implement `VolumeSnapshotCache` (in-memory/disk TTL + invalidation on file deletion). | **P1–P2** | Smooth 60fps scrolling in Apps list; instant rendering when switching volumes or reopening the app. |
 | **Phase 4: Observability, Benchmark & Polish** | 1. Restrict `FileLoggerTree` `DEBUG` logging to debug builds.<br>2. Add automated benchmarks (Macrobenchmark + instrumentation counters) covering all 10 metrics.<br>3. Evaluate enabling R8 (`isMinifyEnabled = true`) for release builds. | **P2–P3** | Verified benchmark results across all 7 scenarios with zero functional regressions. |
+
+---
+
+## 11. Post-Implementation Summary & Measured Verification
+
+All four phases of the performance engineering roadmap have been implemented and verified with unit/concurrency/cache regression tests and JVM filesystem benchmarks on Termux (ARM64, OpenJDK 21).
+
+### 11.1. Addressed Findings
+
+| ID | Issue | Resolution Implemented | Status |
+| :--- | :--- | :--- | :--- |
+| **P0-1** | Premature `executor.shutdown()` dropping subtrees | Replaced with `AtomicInteger activeTasks` + `CountDownLatch` completion barrier in `FullyMulticoreFsScanner` & `FsScanner`; shutdown occurs only in `finally` after traversal completes | **Resolved** |
+| **P0-2** | `UpdateCallback` data races & notification storm | Replaced shared primitives with `AtomicLong`, `AtomicInteger`, and CAS-based throttling (`ScanConfig.progressThrottleMs`, default `150ms`) | **Resolved** |
+| **P0-3** | Broken cancellation in `ScanService`, `Scanner`, `AppScanner` | Added `SupervisorJob` + `activeJob.cancelAndJoin()` + `@Volatile stopped` + `executor.shutdownNow()` across `ScanService`, `Scanner`, `FsScanner`, `FullyMulticoreFsScanner`, and `AppScanner` | **Resolved** |
+| **P0-4** | Full `StorageResult` JSON serialization on Main Thread | Removed `result.asJsonString()` debug log call from `MainActivity.scanComplete()` | **Resolved** |
+| **P1-1** | Syscall overhead, $O(\text{depth})$ `getParentPath()`, eager `Uri`/`scanDate` | Migrated `FullyMulticoreFsScanner` to `Files.newDirectoryStream` + `BasicFileAttributes` (`LinkOption.NOFOLLOW_LINKS`), passed `Path` directly, deferred `Uri` construction to `RecyclerViewAdapter`, batched `foundLeaf()` per directory, and removed per-node `System.currentTimeMillis()` | **Resolved** |
+| **P1-2** | Stale `getCalculatedSize(true)` after `mergePartialTree()` | Added upward `invalidateSizeCache()` on `mergePartialTree()`, fixed recursive `forceRecalculation` propagation, and switched `MainActivity.updateStaticElements()` to `getCalculatedSize(false)` | **Resolved** |
+| **P1-3** | `AppScanner` `CopyOnWriteArrayList`, `GET_META_DATA`, sequential run | Replaced `CopyOnWriteArrayList` with `ConcurrentLinkedQueue`, dropped `PackageManager.GET_META_DATA` flag (`0`), and overlapped `AppScanner` (`CompletableFuture`) with `FsScanner` on primary storage | **Resolved** |
+| **P1-4** | Main-thread `PackageManager` Binder IPC in `RecyclerViewAdapter` | Added bounded `AppMetadataCache` (single `getApplicationInfo` call per package caching label, icon, disabled icon, and enabled state) | **Resolved** |
+| **P2-1** | `SortingUtils` double-reverse & `RecyclerViewAdapter` recreation | Fixed `SortingUtils.sortItems()` and added `RecyclerViewAdapter.updateItems()` reusing `LinearLayoutManager` & adapter | **Resolved** |
+| **P2-2** | Unconditional `Log.DEBUG` file logging | Gated `FileLoggerTree` `DEBUG` level and `Timber.DebugTree()` behind `BuildConfig.DEBUG` (`Log.WARN` in release) | **Resolved** |
+
+### 11.2. Measured Benchmarks (Termux ARM64, Synthetic 2,420-File / 121-Dir Corpus)
+
+| Stage / Configuration | Total Files / Bytes | Avg Duration (ms) | P95 Duration (ms) | Throughput (files/s) | Progress Callbacks | Error Count |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Pre-Phase 1 Baseline** (`Uri.fromFile` unmocked + swallowed `Future`s) | 0 / 0 (failed silently) | 59.05 | — | 0 | 0 | — |
+| **Phase 1** (P0 fixes, `java.io.File`, per-file callbacks) | 2,420 / 309,760 | 135.80 | — | ~17,820 | 2,420 | 0 |
+| **Phase 2** (NIO `BasicFileAttributes`, batched callbacks, lazy `Uri`, `fsConcurrency=4`) | 2,420 / 309,760 | 50.01 | — | ~48,387 | 121 | 0 |
+| **Phase 4 Sweep (`workers=1`)** | 2,420 / 309,760 | 445.60 | 366.46 | 5,431 | 121 | 0 |
+| **Phase 4 Sweep (`workers=2`)** | 2,420 / 309,760 | 55.18 | 65.01 | 43,853 | 121 | 0 |
+| **Phase 4 Sweep (`workers=4`)** | 2,420 / 309,760 | 71.56 | 79.59 | 33,820 | 121 | 0 |
+| **Phase 4 Sweep (`workers=8`)** | 2,420 / 309,760 | 46.16 | 49.02 | 52,428 | 121 | 0 |
+| **Phase 4 Cache (`VolumeSnapshotCache`, 1 cold + 4 warm)** | 2,420 / 309,760 | — | — | — | — | `hits=4, misses=1, hitRatio=0.80` |
+
+### 11.3. Key Design Decisions & Remaining Limitations
+- **Preserved Public API:** All existing constructors and method signatures on `Scanner`, `FsScanner`, `FullyMulticoreFsScanner`, `AppScanner`, `UpdateCallback`, `ResultRepository`, and `StoragePrototype` remain backward-compatible via default parameters and secondary constructors.
+- **Configurable Parameters (`ScanConfig`):** `fsConcurrency`, `appConcurrency`, `followSymlinks`, `progressThrottleMs`, `snapshotCacheTtlMs`, `snapshotCacheMaxVolumes`, and `appMetadataCacheMaxEntries` are centralized in `ScanConfig` rather than hard-coded.
+- **Remaining Limitations:**
+  - `AppScanner` Binder IPC overlap, `AppMetadataCache` UI frame-time (`dumpsys gfxinfo`), and `ScanService` foreground lifecycle were verified by compilation and unit/concurrency tests; on-device Android instrumentation profiling (requiring `MANAGE_EXTERNAL_STORAGE` and `PACKAGE_USAGE_STATS` on a physical/emulator device) was not executed in this headless Termux environment.
+  - `isMinifyEnabled = false` (P3-1) in `app/build.gradle.kts` was intentionally left unchanged to avoid altering release packaging/ProGuard behavior without device QA.

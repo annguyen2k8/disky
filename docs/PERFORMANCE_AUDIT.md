@@ -449,3 +449,12 @@ All four phases of the performance engineering roadmap have been implemented and
 - **Remaining Limitations:**
   - `AppScanner` Binder IPC overlap, `AppMetadataCache` UI frame-time (`dumpsys gfxinfo`), and `ScanService` foreground lifecycle were verified by compilation and unit/concurrency tests; on-device Android instrumentation profiling (requiring `MANAGE_EXTERNAL_STORAGE` and `PACKAGE_USAGE_STATS` on a physical/emulator device) was not executed in this headless Termux environment.
   - `isMinifyEnabled = false` (P3-1) in `app/build.gradle.kts` was intentionally left unchanged to avoid altering release packaging/ProGuard behavior without device QA.
+
+
+### 11.4. Post-Hardening Update (Through Commit `5e30c51`)
+Subsequent production hardening addressed all remaining P1 and P2 findings:
+- **`SingleFlightDeduplicator` (`27c5b37`, `ccfccca`):** Added `executeSuspend()` using `suspendCancellableCoroutine` so waiter cancellation detaches cleanly without affecting the owner or sibling waiters, removed `inFlight` entries before completing futures, and unwrapped root exceptions.
+- **`AppMetadataCache` + `RecyclerViewAdapter` + `MainActivity` (`27c5b37`, `ccfccca`):** Eliminated Main-Thread Binder IPC on `StorageType.APP` binding via non-blocking `getCached()` + `loadAsync()` with `boundPackageName` recycling protection, `prefetch()` on `APP_COLLECTION`, `onTrimMemory()` memory eviction, and `ACTION_PACKAGE_*` broadcast invalidation.
+- **Symlink Cycle Safety (`27c5b37`):** Added POSIX `fileKey()` (device/inode) + `toRealPath()` fallback cycle/duplicate guard in `FullyMulticoreFsScanner` and `FsScanner` when `followSymlinks = true`.
+- **Lifecycle & Release Readiness (`5e30c51`):** Replaced the dynamic `BroadcastReceiver` in `NotificationUtils` with manifest-declared `ErrorCopyReceiver`, suppressed stale `SCAN_ABORTED` flicker via `ScanService.resolveScanOutcome()` + `UpdateCallback.deactivate()`, and added R8 keep rules to `app/proguard-rules.pro` (`isMinifyEnabled = false` retained until live-device release APK verification).
+- **Android 16 (SDK 36) FUSE Validation (`/storage/emulated/0/Pictures`, 1,966 files / 156,264,494 bytes):** Matched `Files.walkFileTree` manifest 100% with `errors=0`; `workers=4` (`199.34 ms`) outperformed `workers=1` (`430.48 ms`), `workers=2` (`229.19 ms`), and `workers=8` (`202.32 ms`).

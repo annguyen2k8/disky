@@ -173,3 +173,24 @@ Running `./gradlew testDebugUnitTest --rerun-tasks --offline` reproduced all ass
 - **Conditions Required Before Full Production Release:**
   1. Execute on-device Android instrumentation / manual QA on a physical Android 11+ device (covering `MANAGE_EXTERNAL_STORAGE` FUSE traversal, `PACKAGE_USAGE_STATS` in `AppScanner`, `ScanService` foreground notifications, and `RecyclerView` scroll frame times).
   2. Resolve `[P1-1]` (`SingleFlightDeduplicator` coroutine cancellability) and `[P1-2]` (`AppMetadataCache` `onTrimMemory()` + async preload).
+
+
+---
+
+## 11. Post-Hardening Re-Validation (Through Commit `5e30c51`)
+
+All P1 and P2 remediation items from Section 9 have been implemented and re-validated (`27c5b37`, `ccfccca`, `5e30c51`):
+
+| Finding | Resolution Status | Verification Evidence |
+| :--- | :---: | :--- |
+| **[P1-1] `SingleFlightDeduplicator` Cancellation** | **Resolved** | `Phase1HardeningTest`: verified independent waiter cancellation, owner cancellation cleanup (`inFlightCount == 0`), and post-failure retry; `inFlight.remove` ordered before `complete()`. |
+| **[P1-2] `AppMetadataCache` Main-Thread IPC & Memory** | **Resolved** | `Phase1HardeningTest`: verified 8-thread async dedup (`1` load), `onPackageChanged()`, and `onTrimMemory()` trimming (`8 -> 4 -> 0`); `RecyclerViewAdapter` binds placeholders + `boundPackageName` guard. |
+| **[P1-3] Symlink Cycle Guard (`followSymlinks=true`)** | **Resolved** | `Phase1HardeningTest` & `AdversarialAuditHarness`: `FS_SYMLINK_TRUE_HAZARD` improved from `errors=1` to `errors=0` with `skippedCycles >= 2` on cyclic + diamond symlinks. |
+| **[P2-1] `NotificationUtils` Receiver Leak** | **Resolved** | Replaced dynamic anonymous receiver with static manifest-declared `ErrorCopyReceiver` (`android:exported="false"`). |
+| **[P2-2] `SCAN_ABORTED` Restart Flicker** | **Resolved** | Added `ScanService.resolveScanOutcome()` (`ScanOutcome.SUPERSEDED`) + `UpdateCallback.deactivate()`; verified via `Phase2HardeningTest`. |
+| **[P2-3] Release R8 & `FsScanner.kt` Drift** | **Resolved** | Aligned `FsScanner.kt` with NIO/`BasicFileAttributes` + cycle guard; added R8 rules in `app/proguard-rules.pro` and verified `assembleRelease` (`disky-release-v2.2.0.apk`, 14 MB) with Android Lint (`lintVitalRelease` passed). `isMinifyEnabled` stays `false` until device QA of minified APK. |
+
+**Re-Run Verification Summary (`5e30c51`):**
+- **Gradle Unit Suite (`--rerun-tasks`):** `19/19` tests passed (`0` failures, `0` errors, `0` skipped across 7 test classes).
+- **Real Android 16 (SDK 36) FUSE Traversal (`/storage/emulated/0/Pictures`, 1,966 files, 156,264,494 bytes):** `1966/1966` files and `156264494/156264494` bytes matched `Files.walkFileTree` manifest across `workers ∈ {1, 2, 4, 8}` with `0` errors (`workers=4` fastest at `199.34 ms`).
+- **Updated Verdict:** **`CONDITIONAL PASS`** — All code-level P0, P1, and P2 defects are resolved and verified; the single remaining condition before general production release is **on-device APK QA** (requiring `adb`/Android Studio to install the APK and exercise `AppScanner` Binder IPC, `ScanService` foreground notifications, `onTrimMemory()`, `ACTION_PACKAGE_*` broadcasts, and `RecyclerView` frame timing via `dumpsys gfxinfo`).

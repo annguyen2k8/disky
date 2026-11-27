@@ -33,6 +33,7 @@ import de.felixnuesse.disky.background.ScanService.Companion.SCAN_REFRESH_REQUES
 import de.felixnuesse.disky.background.ScanService.Companion.SCAN_PROGRESSED
 import de.felixnuesse.disky.background.ScanService.Companion.SCAN_STORAGE
 import de.felixnuesse.disky.background.ScanService.Companion.SCAN_SUBDIR
+import de.felixnuesse.disky.cache.AppMetadataCache
 import de.felixnuesse.disky.databinding.ActivityMainBinding
 import de.felixnuesse.disky.extensions.divOrMin
 import de.felixnuesse.disky.extensions.getAppname
@@ -68,6 +69,7 @@ class MainActivity : AppCompatActivity(), ChangeFolderCallback, ScanCompleteCall
     private var selectedStorage = ""
 
     private var lastScanStarted = 0L
+    private var localBroadcastReceiver: BroadcastReceiver? = null
 
     companion object {
         const val APP_PREFERENCES = "APP_PREFERENCES"
@@ -133,6 +135,7 @@ class MainActivity : AppCompatActivity(), ChangeFolderCallback, ScanCompleteCall
         }
 
         registerReceiver()
+        AppMetadataCache.shared.registerPackageReceiver(applicationContext)
         if (isIntroComplete) {
             refreshData()
             BackgroundWorker.schedule(this)
@@ -166,6 +169,20 @@ class MainActivity : AppCompatActivity(), ChangeFolderCallback, ScanCompleteCall
         super.onResume()
         updateWarningElements()
         Timber.e("onResume")
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        AppMetadataCache.shared.onTrimMemory(level)
+    }
+
+    override fun onDestroy() {
+        localBroadcastReceiver?.let {
+            LocalBroadcastManager.getInstance(this).unregisterReceiver(it)
+            localBroadcastReceiver = null
+        }
+        AppMetadataCache.shared.unregisterPackageReceiver(applicationContext)
+        super.onDestroy()
     }
 
 
@@ -329,6 +346,7 @@ class MainActivity : AppCompatActivity(), ChangeFolderCallback, ScanCompleteCall
         filter.addAction(SCAN_ABORTED)
         filter.addAction(SCAN_REFRESH_REQUESTED)
         filter.addAction(SCAN_PROGRESSED)
+        localBroadcastReceiver = receiver
         LocalBroadcastManager.getInstance(this).registerReceiver(receiver, filter)
     }
 
@@ -452,10 +470,12 @@ class MainActivity : AppCompatActivity(), ChangeFolderCallback, ScanCompleteCall
 
         if (currentRoot.storageType == StorageType.APP) {
             Timber.e("showFolder 3")
+            val appLabel = AppMetadataCache.shared.getCached(currentRoot.name)?.label
+                ?: getAppname(currentRoot.name, this)
             fadeTextview(
                 getString(
                     R.string.uicontext_folder_app,
-                    getAppname(currentRoot.name, this),
+                    appLabel,
                     readableFileSize(currentRoot.getCalculatedSize())
                 ),
                 binding.infoText
@@ -466,6 +486,10 @@ class MainActivity : AppCompatActivity(), ChangeFolderCallback, ScanCompleteCall
 
         if (currentRoot.storageType == StorageType.APP_COLLECTION) {
             Timber.e("showFolder 5")
+            AppMetadataCache.shared.prefetch(
+                currentRoot.getChildren().map { it.name },
+                applicationContext
+            )
             fadeTextview(
                 getString(
                     R.string.uicontext_folder_appcollection,

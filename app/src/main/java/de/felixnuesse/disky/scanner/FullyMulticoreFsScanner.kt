@@ -11,6 +11,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -35,9 +36,11 @@ class FullyMulticoreFsScanner(
 
     private val activeTasks = AtomicInteger(0)
     private val completionLatch = CountDownLatch(1)
+    private val visitedDirIds: MutableSet<Any>? = if (config.followSymlinks) ConcurrentHashMap.newKeySet() else null
     val errorCount = AtomicInteger(0)
     val scannedFiles = AtomicLong(0L)
     val scannedDirs = AtomicLong(0L)
+    val skippedCycles = AtomicLong(0L)
 
     fun submit(task: StoragePrototype, directory: Path) {
         if (stopped) return
@@ -89,13 +92,42 @@ class FullyMulticoreFsScanner(
         }
     }
 
+    private fun markDirectoryVisited(directory: Path, attrs: BasicFileAttributes?): Boolean {
+        val visited = visitedDirIds ?: return true
+        val resolvedAttrs = attrs ?: try {
+            Files.readAttributes(directory, BasicFileAttributes::class.java)
+        } catch (_: Exception) {
+            null
+        }
+        val identity = resolveDirectoryIdentity(directory, resolvedAttrs)
+        val isNew = visited.add(identity)
+        if (!isNew) {
+            skippedCycles.incrementAndGet()
+        }
+        return isNew
+    }
+
+    private fun resolveDirectoryIdentity(directory: Path, attrs: BasicFileAttributes?): Any {
+        val key = attrs?.fileKey()
+        if (key != null) {
+            return key
+        }
+        return try {
+            directory.toRealPath().toString()
+        } catch (_: Exception) {
+            directory.toAbsolutePath().normalize().toString()
+        }
+    }
+
     private fun internalFullyMultithreadedScan(file: File, subfolder: String): StoragePrototype {
         val rootFolder = getFullPath(file, subfolder)
         val root = StorageBranch(rootFolder)
         val rootPath = File(rootFolder).toPath()
 
         try {
-            submit(root, rootPath)
+            if (markDirectoryVisited(rootPath, null)) {
+                submit(root, rootPath)
+            }
             if (activeTasks.get() == 0) {
                 completionLatch.countDown()
             }
@@ -143,6 +175,9 @@ class FullyMulticoreFsScanner(
                             dirBytes += size
                             dirFiles++
                         } else if (attrs.isDirectory) {
+                            if (!markDirectoryVisited(entry, attrs)) {
+                                continue
+                            }
                             val branch = StorageBranch(name, StorageType.FOLDER)
                             branch.parent = folder
                             folder.addChildren(branch)

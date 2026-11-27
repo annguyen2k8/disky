@@ -115,7 +115,7 @@ class ScanService : Service() {
                 val scanner = Scanner(context, callback, config)
                 activeScanner = scanner
 
-                val result = deduplicator.execute(cacheKey) {
+                val result = deduplicator.executeSuspend(cacheKey) {
                     scanner.scan(storageToScan, subfolder)
                 }
                 Timber.tag(tag()).e(

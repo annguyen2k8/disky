@@ -18,6 +18,7 @@ import androidx.recyclerview.widget.RecyclerView
 import de.felixnuesse.disky.R
 import de.felixnuesse.disky.databinding.ItemFolderEntryBinding
 import de.felixnuesse.disky.databinding.ItemLeafEntryBinding
+import de.felixnuesse.disky.cache.AppMetadata
 import de.felixnuesse.disky.cache.AppMetadataCache
 import de.felixnuesse.disky.extensions.readableFileSize
 import de.felixnuesse.disky.extensions.startApp
@@ -84,17 +85,27 @@ class RecyclerViewAdapter(private var mContext: Context, private var folders: Li
                     }
 
                     if(StorageType.fromInt(holder.itemViewType) == StorageType.APP) {
-                        val meta = AppMetadataCache.shared.get(name, mContext)
-                        binding.title.text = meta.label
+                        holder.boundPackageName = name
                         binding.imageView.imageTintList = null
                         setMenu(R.menu.context_folder_app_menu, branch)
-                        if(!meta.isEnabled) {
-                            binding.title.text = meta.label + " " + mContext.getString(R.string.app_disabled_suffix)
-                            binding.title.isEnabled = false
-                            binding.imageView.setImageDrawable(meta.disabledIcon ?: meta.icon)
+                        val cachedMeta = AppMetadataCache.shared.getCached(name)
+                        if (cachedMeta != null) {
+                            applyAppMetadata(holder, cachedMeta)
                         } else {
-                            binding.imageView.setImageDrawable(meta.icon)
+                            // Bind deterministic placeholder immediately to avoid Main-Thread Binder IPC
+                            binding.title.text = name
+                            binding.title.isEnabled = true
+                            setImage(R.drawable.icon_android)
+                            AppMetadataCache.shared.loadAsync(name, mContext) { meta ->
+                                binding.root.post {
+                                    if (holder.boundPackageName == name) {
+                                        applyAppMetadata(holder, meta)
+                                    }
+                                }
+                            }
                         }
+                    } else {
+                        holder.boundPackageName = null
                     }
 
                     if(storageType == StorageType.FOLDER) {
@@ -190,9 +201,24 @@ class RecyclerViewAdapter(private var mContext: Context, private var folders: Li
         return folders.size
     }
 
+    private fun applyAppMetadata(holder: FolderView, meta: AppMetadata) {
+        with(holder.binding) {
+            if (!meta.isEnabled) {
+                title.text = meta.label + " " + mContext.getString(R.string.app_disabled_suffix)
+                title.isEnabled = false
+                imageView.setImageDrawable(meta.disabledIcon ?: meta.icon)
+            } else {
+                title.text = meta.label
+                title.isEnabled = true
+                imageView.setImageDrawable(meta.icon)
+            }
+        }
+    }
+
     inner class FolderView(var binding: ItemFolderEntryBinding): RecyclerView.ViewHolder(binding.root), PopupMenu.OnMenuItemClickListener {
 
         var leafFolder: StorageBranch? = null
+        var boundPackageName: String? = null
         private var popupMenuEnableDeletion = false
 
         init {

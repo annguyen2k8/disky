@@ -13,3 +13,11 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# Release signing keystores and local credential files (never commit)
+*.keystore
+*.jks
+*.p12
+*.pfx
+signing.properties
+keystore.properties

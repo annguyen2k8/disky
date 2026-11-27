@@ -202,3 +202,32 @@ ANDROID_HOME=/data/data/com.termux/files/home/.android-sdk bash ./gradlew \
 - **Conditions Required Before Release:**
   1. Sign `disky-release-v2.2.0.apk` with a release certificate (`QA-1`).
   2. Execute the **BLOCKED** on-device `adb` integration QA tests (Sections 3–8) on an Android 16 device (`QA-2`), verifying `AppScanner` Binder IPC, `ScanService` foreground lifecycle, `dumpsys gfxinfo` frame timing, `onTrimMemory()`, and `ACTION_PACKAGE_*` broadcasts.
+
+---
+
+## 12. Release Signing Remediation & Re-Verification
+
+Following the QA finding (`QA-1`: unsigned `disky-release-v2.2.0.apk`), secure release signing configuration was implemented in `app/build.gradle.kts` and `.gitignore` (see [RELEASE_SIGNING.md](RELEASE_SIGNING.md)).
+
+### 12.1. Signing Root Cause & Configuration
+- **Root Cause:** `app/build.gradle.kts` (`buildTypes.release`) lacked a `signingConfig`, causing `assembleRelease` to emit an unsigned APK (`Missing META-INF/MANIFEST.MF`).
+- **Configuration Implemented:**
+  - Reads `DISKY_RELEASE_STORE_FILE`, `DISKY_RELEASE_STORE_PASSWORD`, `DISKY_RELEASE_KEY_ALIAS`, and `DISKY_RELEASE_KEY_PASSWORD` from Gradle properties or environment variables.
+  - Fails clearly on partial credentials (`Incomplete release signing configuration`) or missing credentials during release packaging (`Release signing credentials are missing`), without falling back to debug signing.
+  - Preserves `assembleDebug`, `testDebugUnitTest`, `lint`, and explicit unsigned builds (`-PallowUnsignedRelease=true`).
+  - Added keystore/credential ignore rules (`*.keystore`, `*.jks`, `*.p12`, `*.pfx`, `signing.properties`, `keystore.properties`) to `.gitignore`.
+
+### 12.2. Signing & Verification Matrix
+
+| Scenario / Check | Evidence | Status |
+| :--- | :--- | :---: |
+| **Missing Release Credentials (`assembleRelease`)** | Exited `1` with clear `GradleException` naming required properties and `-PallowUnsignedRelease=true` escape hatch | **PASS** |
+| **Partial Credentials (`-PDISKY_RELEASE_STORE_FILE=...` only)** | Exited `1` (`Incomplete release signing configuration. Missing required properties or environment variables: ...`); no secret values logged | **PASS** |
+| **JVM Tests + Lint Without Release Credentials (`testDebugUnitTest --rerun-tasks lintDebug`)** | `BUILD SUCCESSFUL in 4m 17s` (`EXIT_3=0`), including `ReleaseSigningConfigTest` | **PASS** |
+| **Explicit Unsigned Build (`-PallowUnsignedRelease=true assembleRelease`)** | `BUILD SUCCESSFUL in 1m 5s` (`EXIT_5=0`) | **PASS** |
+| **Release Signing Pipeline (`apksigner verify --verbose --print-certs`)** | Tested with an ephemeral PKCS12 QA-verification keystore (`CN=Disky QA Verification Only, O=Disky QA, C=US`, deleted immediately after verification): `Verifies`, `APK Signature Scheme v3: true`, RSA 2048; `aapt2` confirmed `de.felixnuesse.disky` (`versionCode=15`, `versionName=2.2.0`, `minSdk=30`, `targetSdk=36`); all hardened classes `present_in_dex=True`; signed test APK SHA-256 `7773ccd4c64e3170bd1018d070aa0a91bf7d6d79a6e6f8bd389941b7481b12dd` | **PASS (Pipeline Verified)** |
+| **Production Keystore Provisioning** | No production release keystore exists in this environment (none invented/generated per security policy). Ephemeral QA certificate SHA-256 digest: `6bbc3d23e7dda34812f101c5c9e18d2cebfe3ad826ef04b1cf62692293f7d961` *(QA-only, deleted — replace with production cert fingerprint once maintainer provisions real keystore)* | **PENDING MAINTAINER KEY** |
+| **Device Installation & Upgrade Compatibility (`adb install -r`)** | `adb` unavailable and `pm` blocked by Termux UID (`Failed transaction (2147483646)`) | **BLOCKED** |
+
+### 12.3. Updated Verdict & Remaining Limitations
+- **Updated Verdict:** **`CONDITIONAL PASS`** (`QA-1` release signing pipeline defect is resolved and verified; production readiness remains conditional on (1) maintainer provisioning a real production keystore using [RELEASE_SIGNING.md](RELEASE_SIGNING.md), and (2) executing the **BLOCKED** `adb` installation, upgrade, Binder IPC, `ScanService`, and `dumpsys gfxinfo` checks on an Android 16 device).

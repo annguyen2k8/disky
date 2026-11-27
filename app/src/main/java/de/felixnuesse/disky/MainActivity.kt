@@ -383,6 +383,7 @@ class MainActivity : AppCompatActivity(), ChangeFolderCallback, ScanCompleteCall
 
         service.putExtra(SCAN_STORAGE, selectedStorage)
         service.putExtra(SCAN_SUBDIR, currentElement?.getParentPath())
+        service.putExtra(ScanService.SCAN_FORCE_REFRESH, considerContext)
 
         Timber.tag(tag()).e("start service...")
         startForegroundService(service)
@@ -503,14 +504,14 @@ class MainActivity : AppCompatActivity(), ChangeFolderCallback, ScanCompleteCall
         currentElement!!.getChildren().addAll(sortedList)
 
         val recyclerView = binding.folders
-
-        registerForContextMenu(recyclerView)
+        if (recyclerView.layoutManager == null) {
+            registerForContextMenu(recyclerView)
+            recyclerView.layoutManager = LinearLayoutManager(this)
+        }
 
         val animation: LayoutAnimationController =
             AnimationUtils.loadLayoutAnimation(this, R.anim.recyclerview_animation)
         recyclerView.layoutAnimation = animation
-        recyclerView.layoutManager = LinearLayoutManager(this)
-
 
         // create a copy of the list. If we dont, the new items are getting added permanently, and
         // going back and forth will create duplicates of them.
@@ -523,8 +524,13 @@ class MainActivity : AppCompatActivity(), ChangeFolderCallback, ScanCompleteCall
             children.add(NoItems())
         }
 
-        val recyclerViewAdapter = RecyclerViewAdapter(this, children, this)
-        recyclerView.adapter = recyclerViewAdapter
+        val existingAdapter = recyclerView.adapter as? RecyclerViewAdapter
+        if (existingAdapter != null) {
+            existingAdapter.updateItems(children)
+            recyclerView.scheduleLayoutAnimation()
+        } else {
+            recyclerView.adapter = RecyclerViewAdapter(this, children, this)
+        }
     }
 }
 

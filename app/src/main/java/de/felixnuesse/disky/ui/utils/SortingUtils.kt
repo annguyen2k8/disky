@@ -15,14 +15,15 @@ class SortingUtils {
             // 0 is size. If we get more, we need to decide here how to sort.
             val sortbySize = sharedPref.getInt(APP_PREFERENCE_SORTORDER, 0) == 0
 
-            //second, sort children
-            val sortedList = if (sortbySize) {
-                children.sortedWith(compareBy { list -> list.getCalculatedSize() })
-            } else {
-                children.sortedWith(compareBy { list -> list.name.lowercase() }).reversed()
-            }
+            return sortItems(children, sortbySize)
+        }
 
-            return sortedList.reversed()
+        fun sortItems(children: List<StoragePrototype>, sortBySize: Boolean): List<StoragePrototype> {
+            return if (sortBySize) {
+                children.sortedByDescending { it.getCalculatedSize() }
+            } else {
+                children.sortedBy { it.name.lowercase() }
+            }
         }
     }
 }

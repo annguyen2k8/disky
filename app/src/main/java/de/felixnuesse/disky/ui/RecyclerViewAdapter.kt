@@ -18,10 +18,7 @@ import androidx.recyclerview.widget.RecyclerView
 import de.felixnuesse.disky.R
 import de.felixnuesse.disky.databinding.ItemFolderEntryBinding
 import de.felixnuesse.disky.databinding.ItemLeafEntryBinding
-import de.felixnuesse.disky.extensions.getAppIcon
-import de.felixnuesse.disky.extensions.getAppIconDisabled
-import de.felixnuesse.disky.extensions.getAppname
-import de.felixnuesse.disky.extensions.isAppEnabled
+import de.felixnuesse.disky.cache.AppMetadataCache
 import de.felixnuesse.disky.extensions.readableFileSize
 import de.felixnuesse.disky.extensions.startApp
 import de.felixnuesse.disky.extensions.startAppSettings
@@ -44,8 +41,14 @@ import com.bumptech.glide.request.RequestListener
 import java.net.URI
 
 
-class RecyclerViewAdapter(private var mContext: Context, private val folders: List<StoragePrototype>, var callback: ChangeFolderCallback?):
+class RecyclerViewAdapter(private var mContext: Context, private var folders: List<StoragePrototype>, var callback: ChangeFolderCallback?):
     RecyclerView.Adapter<RecyclerView.ViewHolder>(){
+
+    @SuppressLint("NotifyDataSetChanged")
+    fun updateItems(newFolders: List<StoragePrototype>) {
+        folders = newFolders
+        notifyDataSetChanged()
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
         return when(StorageType.fromInt(viewType)) {
@@ -81,14 +84,16 @@ class RecyclerViewAdapter(private var mContext: Context, private val folders: Li
                     }
 
                     if(StorageType.fromInt(holder.itemViewType) == StorageType.APP) {
-                        binding.title.text = getAppname(name, mContext)
+                        val meta = AppMetadataCache.shared.get(name, mContext)
+                        binding.title.text = meta.label
                         binding.imageView.imageTintList = null
-                        binding.imageView.setImageDrawable(getAppIcon(name, mContext))
                         setMenu(R.menu.context_folder_app_menu, branch)
-                        if(!isAppEnabled(name, mContext)) {
-                            binding.title.text = getAppname(name, mContext) + " " + mContext.getString(R.string.app_disabled_suffix)
+                        if(!meta.isEnabled) {
+                            binding.title.text = meta.label + " " + mContext.getString(R.string.app_disabled_suffix)
                             binding.title.isEnabled = false
-                            binding.imageView.setImageDrawable(getAppIconDisabled(name, mContext))
+                            binding.imageView.setImageDrawable(meta.disabledIcon ?: meta.icon)
+                        } else {
+                            binding.imageView.setImageDrawable(meta.icon)
                         }
                     }
 

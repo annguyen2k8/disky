@@ -8,8 +8,13 @@ import android.os.IBinder
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import de.felixnuesse.disky.R
 import de.felixnuesse.disky.background.NotificationUtils.Companion.FOREGROUND_NOTIFICATION_ID
+import de.felixnuesse.disky.cache.ScanCacheKey
+import de.felixnuesse.disky.cache.SingleFlightDeduplicator
+import de.felixnuesse.disky.cache.VolumeSnapshotCache
 import de.felixnuesse.disky.extensions.tag
+import de.felixnuesse.disky.model.StorageResult
 import de.felixnuesse.disky.scanner.ResultRepository
+import de.felixnuesse.disky.scanner.ScanConfig
 import de.felixnuesse.disky.scanner.Scanner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,10 +42,18 @@ class ScanService : Service() {
     companion object {
         val SCAN_STORAGE = "SCAN_STORAGE"
         val SCAN_SUBDIR = "SCAN_SUBDIR"
+        val SCAN_FORCE_REFRESH = "SCAN_FORCE_REFRESH"
         val SCAN_COMPLETE = "SCAN_COMPLETE"
         val SCAN_ABORTED = "SCAN_ABORTED"
         val SCAN_REFRESH_REQUESTED = "SCAN_REFRESH_REQUESTED"
         val SCAN_PROGRESSED = "SCAN_PROGRESSED"
+
+        private val config = ScanConfig()
+        val snapshotCache = VolumeSnapshotCache(
+            maxEntries = config.snapshotCacheMaxVolumes,
+            ttlMs = config.snapshotCacheTtlMs
+        )
+        private val deduplicator = SingleFlightDeduplicator<ScanCacheKey, StorageResult?>()
     }
 
     override fun onBind(p0: Intent?): IBinder? {
@@ -77,18 +90,34 @@ class ScanService : Service() {
             val now = System.currentTimeMillis()
             val storageToScan = intent?.getStringExtra(SCAN_STORAGE)
             val subfolder = intent?.getStringExtra(SCAN_SUBDIR) ?: ""
+            val forceRefresh = intent?.getBooleanExtra(SCAN_FORCE_REFRESH, false) ?: false
             if (storageToScan.isNullOrBlank()) {
                 Timber.tag(tag()).e("No valid storage name was provided!")
                 finishService()
                 return@launch
             }
 
+            val cacheKey = ScanCacheKey(storageToScan, subfolder)
+            if (forceRefresh) {
+                snapshotCache.invalidateStorage(storageToScan)
+            } else {
+                val cached = snapshotCache.getIfFresh(cacheKey)
+                if (cached != null) {
+                    ResultRepository.postResult(cached)
+                    LocalBroadcastManager.getInstance(context).sendBroadcast(Intent(SCAN_COMPLETE))
+                    finishService()
+                    return@launch
+                }
+            }
+
             try {
                 val callback = UpdateCallback(applicationContext)
-                val scanner = Scanner(context, callback)
+                val scanner = Scanner(context, callback, config)
                 activeScanner = scanner
 
-                val result = scanner.scan(storageToScan, subfolder)
+                val result = deduplicator.execute(cacheKey) {
+                    scanner.scan(storageToScan, subfolder)
+                }
                 Timber.tag(tag()).e(
                     "Scanning took: ${System.currentTimeMillis() - now}ms ${wasStopped(thisServiceRunId)}"
                 )
@@ -97,6 +126,7 @@ class ScanService : Service() {
                     LocalBroadcastManager.getInstance(context).sendBroadcast(resultIntent)
                     Timber.tag(tag()).e("Scan was prematurely stopped!")
                 } else {
+                    snapshotCache.put(cacheKey, result)
                     ResultRepository.postResult(result)
                     val resultIntent = Intent(SCAN_COMPLETE)
                     LocalBroadcastManager.getInstance(context).sendBroadcast(resultIntent)

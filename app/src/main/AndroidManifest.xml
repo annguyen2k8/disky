@@ -48,6 +48,15 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <receiver
+            android:name=".background.ErrorCopyReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="de.felixnuesse.disky.background.ACTION_COPY_ERROR" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

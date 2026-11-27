@@ -17,29 +17,41 @@ class UpdateCallback(
 
     constructor(mContext: Context) : this(mContext, ScanConfig().progressThrottleMs)
 
-    private var notificationUtils = NotificationUtils(mContext)
+    private val appContext = mContext.applicationContext
+    private var notificationUtils = NotificationUtils(appContext)
     private val processedSize = AtomicLong(0L)
     private val lastReportedPercentage = AtomicInteger(0)
     @Volatile
     private var maxSize = 0L
+    @Volatile
+    private var deactivated = false
 
     private val foundLeafLastAction = AtomicLong(System.currentTimeMillis())
     private val currentlyScanningLastAction = AtomicLong(System.currentTimeMillis())
 
+    fun deactivate() {
+        deactivated = true
+    }
+
+    fun isDeactivated(): Boolean = deactivated
+
     override fun setMaxSize(totalSpace: Long) {
+        if (deactivated) return
         maxSize = totalSpace
     }
 
     override fun currentlyScanning(item: String) {
+        if (deactivated) return
         val now = System.currentTimeMillis()
         val prev = currentlyScanningLastAction.get()
         if ((now - prev) < throttleIntervalMs || !currentlyScanningLastAction.compareAndSet(prev, now)) {
             return
         }
+        if (deactivated) return
 
         val currentPct = lastReportedPercentage.get()
-        val shorttext = mContext.getString(R.string.foreground_service_notification_short_message, currentPct)
-        val longtext = mContext.getString(
+        val shorttext = appContext.getString(R.string.foreground_service_notification_short_message, currentPct)
+        val longtext = appContext.getString(
             R.string.foreground_service_notification_long_message,
             currentPct,
             item
@@ -49,6 +61,7 @@ class UpdateCallback(
     }
 
     override fun foundLeaf(size: Long) {
+        if (deactivated) return
         val newTotal = processedSize.addAndGet(size)
         val total = maxSize
         if (total <= 0L) return
@@ -63,12 +76,13 @@ class UpdateCallback(
         if (perc != 100 && !foundLeafLastAction.compareAndSet(prevTime, now)) {
             return
         }
+        if (deactivated) return
 
         val prevPerc = lastReportedPercentage.get()
         if (perc != prevPerc && lastReportedPercentage.compareAndSet(prevPerc, perc)) {
             val progress = Intent(SCAN_PROGRESSED)
             progress.putExtra(SCAN_PROGRESSED, perc)
-            LocalBroadcastManager.getInstance(mContext).sendBroadcast(progress)
+            LocalBroadcastManager.getInstance(appContext).sendBroadcast(progress)
         }
     }
 }

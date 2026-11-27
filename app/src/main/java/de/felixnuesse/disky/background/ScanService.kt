@@ -16,6 +16,7 @@ import de.felixnuesse.disky.model.StorageResult
 import de.felixnuesse.disky.scanner.ResultRepository
 import de.felixnuesse.disky.scanner.ScanConfig
 import de.felixnuesse.disky.scanner.Scanner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,6 +30,12 @@ import java.util.concurrent.atomic.AtomicLong
 
 class ScanService : Service() {
 
+    enum class ScanOutcome {
+        COMPLETED,
+        ABORTED,
+        SUPERSEDED
+    }
+
     private lateinit var notificationUtils: NotificationUtils
     private val serviceRunId = AtomicLong(0L)
     private var startedScan: Long = 0
@@ -38,6 +45,8 @@ class ScanService : Service() {
     private var activeJob: Job? = null
     @Volatile
     private var activeScanner: Scanner? = null
+    @Volatile
+    private var activeCallback: UpdateCallback? = null
 
     companion object {
         val SCAN_STORAGE = "SCAN_STORAGE"
@@ -54,6 +63,24 @@ class ScanService : Service() {
             ttlMs = config.snapshotCacheTtlMs
         )
         private val deduplicator = SingleFlightDeduplicator<ScanCacheKey, StorageResult?>()
+
+        /**
+         * Resolves whether an exiting scan run should report completion, emit SCAN_ABORTED,
+         * or stay silent because a newer scan run has already superseded it.
+         */
+        fun resolveScanOutcome(
+            currentRunId: Long,
+            thisRunId: Long,
+            hasResult: Boolean
+        ): ScanOutcome {
+            if (currentRunId != 0L && currentRunId != thisRunId) {
+                return ScanOutcome.SUPERSEDED
+            }
+            if (currentRunId == 0L || !hasResult) {
+                return ScanOutcome.ABORTED
+            }
+            return ScanOutcome.COMPLETED
+        }
     }
 
     override fun onBind(p0: Intent?): IBinder? {
@@ -73,7 +100,7 @@ class ScanService : Service() {
         }
 
         startedScan = System.currentTimeMillis()
-        val thisServiceRunId = System.nanoTime()
+        val thisServiceRunId = System.nanoTime().let { if (it == 0L) 1L else it }
         val previousJob = activeJob
         if (serviceRunId.get() != 0L) {
             stopActiveScannerOnly()
@@ -93,7 +120,9 @@ class ScanService : Service() {
             val forceRefresh = intent?.getBooleanExtra(SCAN_FORCE_REFRESH, false) ?: false
             if (storageToScan.isNullOrBlank()) {
                 Timber.tag(tag()).e("No valid storage name was provided!")
-                finishService()
+                if (!isSuperseded(thisServiceRunId)) {
+                    finishService()
+                }
                 return@launch
             }
 
@@ -103,47 +132,59 @@ class ScanService : Service() {
             } else {
                 val cached = snapshotCache.getIfFresh(cacheKey)
                 if (cached != null) {
-                    ResultRepository.postResult(cached)
-                    LocalBroadcastManager.getInstance(context).sendBroadcast(Intent(SCAN_COMPLETE))
-                    finishService()
+                    if (!wasStopped(thisServiceRunId)) {
+                        ResultRepository.postResult(cached)
+                        LocalBroadcastManager.getInstance(context).sendBroadcast(Intent(SCAN_COMPLETE))
+                        finishService()
+                    }
                     return@launch
                 }
             }
 
+            var result: StorageResult? = null
+            var error: Exception? = null
             try {
                 val callback = UpdateCallback(applicationContext)
+                activeCallback = callback
                 val scanner = Scanner(context, callback, config)
                 activeScanner = scanner
 
-                val result = deduplicator.executeSuspend(cacheKey) {
+                result = deduplicator.executeSuspend(cacheKey) {
                     scanner.scan(storageToScan, subfolder)
                 }
                 Timber.tag(tag()).e(
                     "Scanning took: ${System.currentTimeMillis() - now}ms ${wasStopped(thisServiceRunId)}"
                 )
-                if (wasStopped(thisServiceRunId) || result == null) {
-                    val resultIntent = Intent(SCAN_ABORTED)
-                    LocalBroadcastManager.getInstance(context).sendBroadcast(resultIntent)
-                    Timber.tag(tag()).e("Scan was prematurely stopped!")
-                } else {
-                    snapshotCache.put(cacheKey, result)
-                    ResultRepository.postResult(result)
-                    val resultIntent = Intent(SCAN_COMPLETE)
-                    LocalBroadcastManager.getInstance(context).sendBroadcast(resultIntent)
-                }
+            } catch (_: CancellationException) {
+                // Handled below via resolveScanOutcome
             } catch (e: Exception) {
-                if (!wasStopped(thisServiceRunId)) {
-                    notificationUtils.showErrorNotification(e)
-                }
-                val resultIntent = Intent(SCAN_ABORTED)
-                LocalBroadcastManager.getInstance(context).sendBroadcast(resultIntent)
+                error = e
             } finally {
+                activeCallback?.deactivate()
+                activeCallback = null
                 activeScanner = null
             }
 
-            Timber.tag(tag()).e("Scanning took: ${System.currentTimeMillis() - startedScan}ms")
-            if (!wasStopped(thisServiceRunId)) {
-                finishService()
+            when (resolveScanOutcome(serviceRunId.get(), thisServiceRunId, result != null && error == null)) {
+                ScanOutcome.SUPERSEDED -> {
+                    Timber.tag(tag()).e("Scan $thisServiceRunId superseded by newer scan; suppressing stale callbacks.")
+                }
+                ScanOutcome.ABORTED -> {
+                    if (error != null && !wasStopped(thisServiceRunId)) {
+                        notificationUtils.showErrorNotification(error)
+                    }
+                    LocalBroadcastManager.getInstance(context).sendBroadcast(Intent(SCAN_ABORTED))
+                    Timber.tag(tag()).e("Scan was prematurely stopped!")
+                    finishService()
+                }
+                ScanOutcome.COMPLETED -> {
+                    val completedResult = result!!
+                    snapshotCache.put(cacheKey, completedResult)
+                    ResultRepository.postResult(completedResult)
+                    LocalBroadcastManager.getInstance(context).sendBroadcast(Intent(SCAN_COMPLETE))
+                    Timber.tag(tag()).e("Scanning took: ${System.currentTimeMillis() - startedScan}ms")
+                    finishService()
+                }
             }
         }
         return super.onStartCommand(intent, flags, startId)
@@ -159,9 +200,15 @@ class ScanService : Service() {
         return serviceRunId.get() != id
     }
 
+    private fun isSuperseded(id: Long): Boolean {
+        val current = serviceRunId.get()
+        return current != 0L && current != id
+    }
+
     private fun stopActiveScannerOnly() {
         Timber.tag(tag()).e("Stop Scan!")
         serviceRunId.set(0L)
+        activeCallback?.deactivate()
         activeScanner?.stop()
     }
 

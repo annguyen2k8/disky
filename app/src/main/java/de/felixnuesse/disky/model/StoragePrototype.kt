@@ -8,7 +8,7 @@ import kotlinx.serialization.json.Json
 @Serializable
 sealed class StoragePrototype(var name: String, var storageType: StorageType = StorageType.GENERIC) {
 
-    var scanDate = System.currentTimeMillis()
+    var scanDate = 0L
     var uri: String = ""
     @Transient var parent: StoragePrototype? = null
     private var children: ArrayList<StoragePrototype> = arrayListOf()
@@ -23,11 +23,20 @@ sealed class StoragePrototype(var name: String, var storageType: StorageType = S
         if(!forceRecalculation && calculatedSize != null) {
             return calculatedSize!!
         }
-        calculatedSize = 0
+        var sum = 0L
         children.forEach {
-            calculatedSize = calculatedSize!! + it.getCalculatedSize()
+            sum += it.getCalculatedSize(forceRecalculation)
         }
-        return calculatedSize!!
+        calculatedSize = sum
+        return sum
+    }
+
+    fun invalidateSizeCache() {
+        var current: StoragePrototype? = this
+        while (current != null) {
+            current.calculatedSize = null
+            current = current.parent
+        }
     }
 
     fun getParentPath(): String {
@@ -94,6 +103,7 @@ sealed class StoragePrototype(var name: String, var storageType: StorageType = S
                         it.addChildren(partialTree.getChildren())
                     }
                 }
+                it.invalidateSizeCache()
                 return true
             }
         }

@@ -13,12 +13,19 @@ import de.felixnuesse.disky.extensions.tag
 import de.felixnuesse.disky.model.StoragePrototype
 import de.felixnuesse.disky.model.StorageResult
 import timber.log.Timber
+import java.util.concurrent.CompletableFuture
 
-class Scanner(private var mContext: Context, private var callback: ScannerCallback?) {
+class Scanner(
+    private var mContext: Context,
+    private var callback: ScannerCallback?,
+    private val config: ScanConfig = ScanConfig()
+) {
+
+    constructor(mContext: Context, callback: ScannerCallback?) : this(mContext, callback, ScanConfig())
 
     private var storageStatsManager = mContext.getSystemService(STORAGE_STATS_SERVICE) as StorageStatsManager
     private var storageManager = mContext.getSystemService(STORAGE_SERVICE) as StorageManager
-    
+
     @Volatile
     private var fsScanner: ScannerInterface? = null
     @Volatile
@@ -44,71 +51,78 @@ class Scanner(private var mContext: Context, private var callback: ScannerCallba
         val selectedStorage = findStorageByNameOrUUID(storage)
         val rootElement: StoragePrototype?
 
-        // todo: If we re-scan a sub-path, this is wrong. We should use the parent-folder-size, but
-        //      this is hard to do since we don't know the size.
         callback?.setMaxSize(getTotalSpace(storageStatsManager, selectedStorage))
-        val subfolder = subpath?.replace(selectedStorage.directory!!.absolutePath+"/", "")?: ""
+        val subfolder = subpath?.replace(selectedStorage.directory!!.absolutePath + "/", "") ?: ""
 
-        fsScanner = FullyMulticoreFsScanner(callback) // FsScanner(callback)
-        if(selectedStorage.directory == null) {
+        fsScanner = FullyMulticoreFsScanner(callback, config)
+        if (selectedStorage.directory == null) {
             Timber.tag(tag()).e("There was an error loading data!")
             return null
         }
         printRuntimeTime("startup and prep")
 
+        val isAppFolderUpdate = subfolder.isBlank() || subfolder == mContext.getString(R.string.apps)
+        val shouldScanApps = selectedStorage.isPrimary && isAppFolderUpdate
+
+        // Overlap AppScanner (Binder IPC-bound) with FsScanner (Filesystem I/O-bound)
+        val appFuture = if (shouldScanApps) {
+            val scanner = AppScanner(mContext, callback, config)
+            appScanner = scanner
+            CompletableFuture.supplyAsync {
+                val nowMulti = System.currentTimeMillis()
+                val branch = scanner.scanAppsToBranch(selectedStorage)
+                Timber.tag(tag()).e("Time: ${System.currentTimeMillis() - nowMulti} ms (AppScanner)")
+                branch
+            }
+        } else {
+            null
+        }
+
         rootElement = fsScanner?.scan(selectedStorage.directory!!, subfolder)
-        if(stopped) {
+        if (stopped) {
+            appFuture?.cancel(true)
             return null
         }
         printRuntimeTime("fs scan")
 
-        val isAppFolderUpdate = subfolder.isBlank() || subfolder == mContext.getString(R.string.apps)
-        // Don't scan for system and apps on external sd card
-        if(selectedStorage.isPrimary && rootElement != null) {
-            if(isAppFolderUpdate) {
-
-                val nowMulti = System.currentTimeMillis()
-                val scanner = AppScanner(mContext, callback)
-                appScanner = scanner
-                scanner.scanApps(rootElement, selectedStorage)
-                Timber.tag(tag())
-                    .e("Time: ${System.currentTimeMillis() - nowMulti} ms (AppScanner)")
-
-                if(stopped) {
-                    return null
-                }
+        if (appFuture != null && rootElement != null) {
+            val appBranch = appFuture.get()
+            if (stopped) {
+                return null
             }
-            printRuntimeTime("app scan")
-            if (subfolder.isBlank()) {
-                SystemScanner(mContext, callback)
-                    .scanApps(
-                        rootElement,
-                        getTotalSpace(storageStatsManager, selectedStorage),
-                        getFreeSpace(storageStatsManager, selectedStorage)
-                    )
-                if(stopped) {
-                    return null
-                }
+            if (appBranch != null) {
+                rootElement.addChildren(appBranch)
             }
-            printRuntimeTime("sys scan")
         }
+        printRuntimeTime("app scan")
+
+        if (selectedStorage.isPrimary && rootElement != null && subfolder.isBlank()) {
+            SystemScanner(mContext, callback)
+                .scanApps(
+                    rootElement,
+                    getTotalSpace(storageStatsManager, selectedStorage),
+                    getFreeSpace(storageStatsManager, selectedStorage)
+                )
+            if (stopped) {
+                return null
+            }
+        }
+        printRuntimeTime("sys scan")
 
         val result = StorageResult()
         result.scannedVolume = selectedStorage
         result.rootElement = rootElement
         result.free = getFreeSpace(storageStatsManager, selectedStorage)
-        // make sure we get the proper result here. If we logged it beforehand, we might have the wrong result.
-        result.used = rootElement?.getCalculatedSize(true)?: 0
+        result.used = rootElement?.getCalculatedSize(true) ?: 0
         result.total = getTotalSpace(storageStatsManager, selectedStorage)
         result.isPartialScan = subfolder.isNotBlank()
         printRuntimeTime("res prep")
         return result
     }
 
-
     private fun findStorageByNameOrUUID(name: String): StorageVolume {
         storageManager.storageVolumes.forEach {
-            if((name == it.getDescription(mContext)) or (name == it.uuid.toString())){
+            if ((name == it.getDescription(mContext)) or (name == it.uuid.toString())) {
                 return it
             }
         }
@@ -117,5 +131,4 @@ class Scanner(private var mContext: Context, private var callback: ScannerCallba
         Timber.tag(tag()).e(msg)
         throw RuntimeException(msg)
     }
-
 }

@@ -11,48 +11,57 @@ import android.os.storage.StorageVolume
 import de.felixnuesse.disky.R
 import de.felixnuesse.disky.extensions.tag
 import de.felixnuesse.disky.model.StorageBranch
+import de.felixnuesse.disky.model.StorageLeaf
 import de.felixnuesse.disky.model.StoragePrototype
 import de.felixnuesse.disky.model.StorageType
-import de.felixnuesse.disky.model.StorageLeaf
 import de.felixnuesse.disky.utils.PermissionManager
 import timber.log.Timber
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedDeque
-import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-class AppScanner(var mContext: Context, var callback: ScannerCallback?) {
+class AppScanner(
+    var mContext: Context,
+    var callback: ScannerCallback?,
+    private val config: ScanConfig = ScanConfig()
+) {
 
+    constructor(mContext: Context, callback: ScannerCallback?) : this(mContext, callback, ScanConfig())
 
     @Volatile
     var stopped = false
 
-    val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+    val cores = config.appConcurrency.coerceAtLeast(1)
     val executor = Executors.newFixedThreadPool(cores) as ThreadPoolExecutor
     val storageStatManager = mContext.getSystemService(Context.STORAGE_STATS_SERVICE) as StorageStatsManager
 
-    val stack = ConcurrentLinkedDeque(listOf<ApplicationInfo>())
-    val results = CopyOnWriteArrayList<StoragePrototype>()
+    val stack = ConcurrentLinkedDeque<ApplicationInfo>()
+    val results = ConcurrentLinkedQueue<StoragePrototype>()
 
     fun stop() {
         stopped = true
         executor.shutdownNow()
     }
 
-
     fun scanApps(root: StoragePrototype, selectedStorageVolume: StorageVolume) {
+        val appfolder = scanAppsToBranch(selectedStorageVolume) ?: return
+        root.addChildren(appfolder)
+    }
+
+    fun scanAppsToBranch(selectedStorageVolume: StorageVolume): StorageBranch? {
         val appfolder = StorageBranch(mContext.getString(R.string.apps), StorageType.APP_COLLECTION)
 
         if (!PermissionManager(mContext).grantedUsageStats()) {
-            return
+            return null
         }
 
         val packageManager = mContext.packageManager
-        val packages = packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+        val packages = packageManager.getInstalledApplications(0)
 
-        if(!selectedStorageVolume.isPrimary) {
+        if (!selectedStorageVolume.isPrimary) {
             Timber.tag(tag()).e("The provided storage volume is not a valid scan target for apps!")
         }
 
@@ -62,7 +71,11 @@ class AppScanner(var mContext: Context, var callback: ScannerCallback?) {
             executor.submit {
                 while (!stopped) {
                     val app = stack.pollFirst() ?: break
-                    process(app, StorageManager.UUID_DEFAULT)
+                    try {
+                        process(app, StorageManager.UUID_DEFAULT)
+                    } catch (e: Exception) {
+                        Timber.tag(tag()).e(e, "Failed querying stats for ${app.packageName}")
+                    }
                 }
             }
         }
@@ -72,17 +85,16 @@ class AppScanner(var mContext: Context, var callback: ScannerCallback?) {
             executor.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            return
+            return null
         }
         if (stopped) {
-            return
+            return null
         }
         results.forEach {
             appfolder.addChildren(it)
         }
-        root.addChildren(appfolder)
+        return appfolder
     }
-
 
     private fun process(packageInfo: ApplicationInfo, uuid: UUID) {
         val app = StorageBranch(packageInfo.packageName, StorageType.APP)
@@ -90,42 +102,40 @@ class AppScanner(var mContext: Context, var callback: ScannerCallback?) {
             uuid, packageInfo.packageName, Process.myUserHandle()
         )
 
-
         var appsize = 0L
-        if(stats.appBytes > 0) {
+        if (stats.appBytes > 0) {
             val name = mContext.getString(R.string.apppackage_size_app)
             val entry = StorageLeaf(name, StorageType.APP_APK, stats.appBytes)
             app.addChildren(entry)
-            appsize+=stats.appBytes
+            appsize += stats.appBytes
         }
 
-        if(stats.cacheBytes > 0) {
+        if (stats.cacheBytes > 0) {
             val name = mContext.getString(R.string.apppackage_size_cache)
             val entry = StorageLeaf(name, StorageType.APP_CACHE, stats.cacheBytes)
             app.addChildren(entry)
-            appsize+=stats.cacheBytes
+            appsize += stats.cacheBytes
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if(stats.externalCacheBytes > 0) {
+            if (stats.externalCacheBytes > 0) {
                 val name = mContext.getString(R.string.apppackage_size_externalcache)
                 val entry = StorageLeaf(name, StorageType.APP_CACHE_EXTERNAL, stats.externalCacheBytes)
                 app.addChildren(entry)
-                appsize+=stats.externalCacheBytes
+                appsize += stats.externalCacheBytes
             }
         }
 
-        if(stats.dataBytes > 0) {
+        if (stats.dataBytes > 0) {
             val name = mContext.getString(R.string.apppackage_size_data)
             val entry = StorageLeaf(name, StorageType.APP_DATA, stats.dataBytes - stats.cacheBytes)
             app.addChildren(entry)
-            appsize+=stats.dataBytes - stats.cacheBytes
+            appsize += stats.dataBytes - stats.cacheBytes
         }
 
-        if(appsize>0) {
+        if (appsize > 0) {
             results.add(app)
-            callback?.foundLeaf(app.getCalculatedSize())
+            callback?.foundLeaf(appsize)
         }
     }
-
 }

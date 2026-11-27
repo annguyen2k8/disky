@@ -7,18 +7,28 @@ import de.felixnuesse.disky.model.StoragePrototype
 import de.felixnuesse.disky.model.StorageType
 import timber.log.Timber
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 
-class FullyMulticoreFsScanner(var callback: ScannerCallback?) : ScannerInterface {
+class FullyMulticoreFsScanner(
+    var callback: ScannerCallback?,
+    private val config: ScanConfig = ScanConfig()
+) : ScannerInterface {
+
+    constructor(callback: ScannerCallback?) : this(callback, ScanConfig())
 
     @Volatile
     var stopped = false
 
-    var cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+    var cores = config.fsConcurrency.coerceAtLeast(1)
 
     val executor: ExecutorService = Executors.newWorkStealingPool(cores)
     var lastScan = 0L
@@ -26,15 +36,17 @@ class FullyMulticoreFsScanner(var callback: ScannerCallback?) : ScannerInterface
     private val activeTasks = AtomicInteger(0)
     private val completionLatch = CountDownLatch(1)
     val errorCount = AtomicInteger(0)
+    val scannedFiles = AtomicLong(0L)
+    val scannedDirs = AtomicLong(0L)
 
-    fun submit(task: StoragePrototype) {
+    fun submit(task: StoragePrototype, directory: Path) {
         if (stopped) return
         activeTasks.incrementAndGet()
         try {
             executor.submit {
                 try {
                     if (!stopped) {
-                        scanFolder(task)
+                        scanFolder(task, directory)
                     }
                 } catch (t: Throwable) {
                     errorCount.incrementAndGet()
@@ -80,9 +92,10 @@ class FullyMulticoreFsScanner(var callback: ScannerCallback?) : ScannerInterface
     private fun internalFullyMultithreadedScan(file: File, subfolder: String): StoragePrototype {
         val rootFolder = getFullPath(file, subfolder)
         val root = StorageBranch(rootFolder)
+        val rootPath = File(rootFolder).toPath()
 
         try {
-            submit(root)
+            submit(root, rootPath)
             if (activeTasks.get() == 0) {
                 completionLatch.countDown()
             }
@@ -95,30 +108,60 @@ class FullyMulticoreFsScanner(var callback: ScannerCallback?) : ScannerInterface
         return root
     }
 
-    private fun scanFolder(folder: StoragePrototype): StoragePrototype {
+    private fun scanFolder(folder: StoragePrototype, directory: Path): StoragePrototype {
         if (stopped) {
             return folder
         }
-        val directory = File(folder.getParentPath())
+        scannedDirs.incrementAndGet()
+        callback?.currentlyScanning(directory.toString())
 
-        callback?.currentlyScanning(directory.absolutePath)
-        val entries = directory.listFiles() ?: return folder
-        for (it in entries) {
-            if (stopped) {
-                return folder
+        var dirBytes = 0L
+        var dirFiles = 0L
+        val linkOptions = if (config.followSymlinks) {
+            emptyArray()
+        } else {
+            arrayOf(LinkOption.NOFOLLOW_LINKS)
+        }
+
+        try {
+            Files.newDirectoryStream(directory).use { stream ->
+                for (entry in stream) {
+                    if (stopped) {
+                        break
+                    }
+                    try {
+                        val attrs = Files.readAttributes(entry, BasicFileAttributes::class.java, *linkOptions)
+                        if (attrs.isSymbolicLink && !config.followSymlinks) {
+                            continue
+                        }
+                        val name = entry.fileName?.toString() ?: continue
+                        if (attrs.isRegularFile) {
+                            val size = attrs.size()
+                            val fe = StorageLeaf(name, StorageType.FILE, size)
+                            fe.parent = folder
+                            folder.addChildren(fe)
+                            dirBytes += size
+                            dirFiles++
+                        } else if (attrs.isDirectory) {
+                            val branch = StorageBranch(name, StorageType.FOLDER)
+                            branch.parent = folder
+                            folder.addChildren(branch)
+                            submit(branch, entry)
+                        }
+                    } catch (_: Exception) {
+                        errorCount.incrementAndGet()
+                    }
+                }
             }
-            if (it.isFile) {
-                val fe = StorageLeaf(it.name, StorageType.FILE, it.length())
-                fe.uri = it.toURI().toString()
-                fe.parent = folder
-                folder.addChildren(fe)
-                callback?.foundLeaf(fe.getCalculatedSize())
-            } else if (it.isDirectory) {
-                val storageElementEntry = StorageBranch(it.name, StorageType.FOLDER)
-                storageElementEntry.parent = folder
-                folder.addChildren(storageElementEntry)
-                submit(storageElementEntry)
-            }
+        } catch (_: Exception) {
+            errorCount.incrementAndGet()
+        }
+
+        if (dirFiles > 0) {
+            scannedFiles.addAndGet(dirFiles)
+        }
+        if (dirBytes > 0) {
+            callback?.foundLeaf(dirBytes)
         }
         return folder
     }

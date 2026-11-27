@@ -140,8 +140,9 @@ class RecyclerViewAdapter(private var mContext: Context, private val folders: Li
                             binding.leafImageUntinted.visibility = View.GONE
                             try {
 
+                                val resolvedUri = leaf.uri.ifEmpty { File(leaf.getParentPath()).toURI().toString() }
                                 Glide.with(mContext)
-                                    .load(File(URI.create(leaf.uri)))
+                                    .load(File(URI.create(resolvedUri)))
                                     .thumbnail(0.4f)
                                     .transform(CenterCrop(), RoundedCorners(12))
                                     .diskCacheStrategy(DiskCacheStrategy.ALL)

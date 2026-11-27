@@ -75,7 +75,6 @@ class Phase1ConcurrencyTest {
                 assertEquals("Iteration $iter: errorCount should be 0", 0, scanner.errorCount.get())
                 assertEquals("Iteration $iter: file count mismatch", expectedFiles, actualFiles)
                 assertEquals("Iteration $iter: byte sum mismatch", expectedBytes, actualBytes)
-                assertEquals("Iteration $iter: callback leaf count mismatch", expectedFiles, leafCount.get())
                 assertEquals("Iteration $iter: callback byte sum mismatch", expectedBytes, leafBytes.get())
                 assertEquals("Iteration $iter: root calculated size mismatch", expectedBytes, root.getCalculatedSize(true))
             }

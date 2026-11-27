@@ -80,7 +80,7 @@ class ScannerBenchmarkTest {
             val memAfter = rt.totalMemory() - rt.freeMemory()
             val (actualFiles, actualDirs) = countNodes(rootNode)
 
-            println("PHASE1_BENCH: expectedFiles=$expectedFiles actualFiles=$actualFiles actualDirs=$actualDirs expectedBytes=$expectedBytes actualBytes=$actualBytes callbackLeaves=${callbackLeaves.get()} elapsedMs=$elapsedMs memDeltaKB=${(memAfter - memBefore) / 1024}")
+            println("PHASE2_BENCH: expectedFiles=$expectedFiles actualFiles=$actualFiles actualDirs=$actualDirs expectedBytes=$expectedBytes actualBytes=$actualBytes callbackCalls=${callbackLeaves.get()} elapsedMs=$elapsedMs memDeltaKB=${(memAfter - memBefore) / 1024}")
             org.junit.Assert.assertEquals("Missing files in scan", expectedFiles, actualFiles)
             org.junit.Assert.assertEquals("Byte mismatch in scan", expectedBytes, actualBytes)
         } finally {

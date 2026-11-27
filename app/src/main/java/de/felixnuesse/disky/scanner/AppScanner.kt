@@ -26,12 +26,20 @@ import java.util.concurrent.TimeUnit
 class AppScanner(var mContext: Context, var callback: ScannerCallback?) {
 
 
-    val cores = Runtime.getRuntime().availableProcessors()
+    @Volatile
+    var stopped = false
+
+    val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
     val executor = Executors.newFixedThreadPool(cores) as ThreadPoolExecutor
     val storageStatManager = mContext.getSystemService(Context.STORAGE_STATS_SERVICE) as StorageStatsManager
 
     val stack = ConcurrentLinkedDeque(listOf<ApplicationInfo>())
     val results = CopyOnWriteArrayList<StoragePrototype>()
+
+    fun stop() {
+        stopped = true
+        executor.shutdownNow()
+    }
 
 
     fun scanApps(root: StoragePrototype, selectedStorageVolume: StorageVolume) {
@@ -52,15 +60,23 @@ class AppScanner(var mContext: Context, var callback: ScannerCallback?) {
 
         repeat(cores) {
             executor.submit {
-                while (true) {
-                    val app = stack.pollFirst()?: break
+                while (!stopped) {
+                    val app = stack.pollFirst() ?: break
                     process(app, StorageManager.UUID_DEFAULT)
                 }
             }
         }
 
         executor.shutdown()
-        executor.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS)
+        try {
+            executor.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return
+        }
+        if (stopped) {
+            return
+        }
         results.forEach {
             appfolder.addChildren(it)
         }

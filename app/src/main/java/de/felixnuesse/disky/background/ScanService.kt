@@ -13,16 +13,26 @@ import de.felixnuesse.disky.scanner.ResultRepository
 import de.felixnuesse.disky.scanner.Scanner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import timber.log.Timber
+import java.util.concurrent.atomic.AtomicLong
 
 
-class ScanService: Service() {
+class ScanService : Service() {
 
     private lateinit var notificationUtils: NotificationUtils
-    private var serviceRunId = 0L
-
+    private val serviceRunId = AtomicLong(0L)
     private var startedScan: Long = 0
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var activeJob: Job? = null
+    @Volatile
+    private var activeScanner: Scanner? = null
 
     companion object {
         val SCAN_STORAGE = "SCAN_STORAGE"
@@ -32,7 +42,6 @@ class ScanService: Service() {
         val SCAN_REFRESH_REQUESTED = "SCAN_REFRESH_REQUESTED"
         val SCAN_PROGRESSED = "SCAN_PROGRESSED"
     }
-
 
     override fun onBind(p0: Intent?): IBinder? {
         return null
@@ -50,68 +59,92 @@ class ScanService: Service() {
             startForeground(FOREGROUND_NOTIFICATION_ID, notification)
         }
 
-
         startedScan = System.currentTimeMillis()
-
-        val thisServiceRunId = System.currentTimeMillis()
-        if(serviceRunId != 0L) {
-            stopScan()
+        val thisServiceRunId = System.nanoTime()
+        val previousJob = activeJob
+        if (serviceRunId.get() != 0L) {
+            stopActiveScannerOnly()
         }
-        serviceRunId = thisServiceRunId
+        serviceRunId.set(thisServiceRunId)
 
         val context = this
-        CoroutineScope(Dispatchers.IO).launch{
+        activeJob = serviceScope.launch {
+            previousJob?.cancelAndJoin()
+            if (wasStopped(thisServiceRunId)) {
+                return@launch
+            }
+
             val now = System.currentTimeMillis()
             val storageToScan = intent?.getStringExtra(SCAN_STORAGE)
-            val subfolder = intent?.getStringExtra(SCAN_SUBDIR)?: ""
-            if(storageToScan.isNullOrBlank()) {
+            val subfolder = intent?.getStringExtra(SCAN_SUBDIR) ?: ""
+            if (storageToScan.isNullOrBlank()) {
                 Timber.tag(tag()).e("No valid storage name was provided!")
+                finishService()
                 return@launch
             }
 
             try {
                 val callback = UpdateCallback(applicationContext)
+                val scanner = Scanner(context, callback)
+                activeScanner = scanner
 
-                val result = Scanner(context, callback).scan(storageToScan, subfolder)
+                val result = scanner.scan(storageToScan, subfolder)
                 Timber.tag(tag()).e(
-                    "Scanning took: ${System.currentTimeMillis() - now}ms ${
-                        wasStopped(thisServiceRunId)
-                    }"
+                    "Scanning took: ${System.currentTimeMillis() - now}ms ${wasStopped(thisServiceRunId)}"
                 )
-                if(wasStopped(thisServiceRunId)) {
+                if (wasStopped(thisServiceRunId) || result == null) {
                     val resultIntent = Intent(SCAN_ABORTED)
                     LocalBroadcastManager.getInstance(context).sendBroadcast(resultIntent)
                     Timber.tag(tag()).e("Scan was prematurely stopped!")
                 } else {
-                    ResultRepository.postResult(result!!)
+                    ResultRepository.postResult(result)
                     val resultIntent = Intent(SCAN_COMPLETE)
                     LocalBroadcastManager.getInstance(context).sendBroadcast(resultIntent)
                 }
             } catch (e: Exception) {
-                notificationUtils.showErrorNotification(e)
+                if (!wasStopped(thisServiceRunId)) {
+                    notificationUtils.showErrorNotification(e)
+                }
                 val resultIntent = Intent(SCAN_ABORTED)
                 LocalBroadcastManager.getInstance(context).sendBroadcast(resultIntent)
+            } finally {
+                activeScanner = null
             }
 
             Timber.tag(tag()).e("Scanning took: ${System.currentTimeMillis() - startedScan}ms")
-            finishService()
+            if (!wasStopped(thisServiceRunId)) {
+                finishService()
+            }
         }
         return super.onStartCommand(intent, flags, startId)
     }
 
+    override fun onDestroy() {
+        stopScan()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
     private fun wasStopped(id: Long): Boolean {
-        return serviceRunId != id
+        return serviceRunId.get() != id
+    }
+
+    private fun stopActiveScannerOnly() {
+        Timber.tag(tag()).e("Stop Scan!")
+        serviceRunId.set(0L)
+        activeScanner?.stop()
     }
 
     private fun stopScan() {
-        Timber.tag(tag()).e("Stop Scan!")
-        serviceRunId = 0
+        stopActiveScannerOnly()
+        activeJob?.cancel()
         finishService()
     }
 
-
     private fun finishService() {
         stopForeground(STOP_FOREGROUND_REMOVE)
-        notificationUtils.cancelOngoing()
+        if (::notificationUtils.isInitialized) {
+            notificationUtils.cancelOngoing()
+        }
     }
 }

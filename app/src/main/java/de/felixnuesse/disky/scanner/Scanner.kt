@@ -19,7 +19,11 @@ class Scanner(private var mContext: Context, private var callback: ScannerCallba
     private var storageStatsManager = mContext.getSystemService(STORAGE_STATS_SERVICE) as StorageStatsManager
     private var storageManager = mContext.getSystemService(STORAGE_SERVICE) as StorageManager
     
+    @Volatile
     private var fsScanner: ScannerInterface? = null
+    @Volatile
+    private var appScanner: AppScanner? = null
+    @Volatile
     private var stopped = false
     private var lastTimestamp = System.currentTimeMillis()
 
@@ -30,7 +34,9 @@ class Scanner(private var mContext: Context, private var callback: ScannerCallba
     }
 
     fun stop() {
+        stopped = true
         fsScanner?.stop()
+        appScanner?.stop()
     }
 
     fun scan(storage: String, subpath: String?): StorageResult? {
@@ -62,7 +68,9 @@ class Scanner(private var mContext: Context, private var callback: ScannerCallba
             if(isAppFolderUpdate) {
 
                 val nowMulti = System.currentTimeMillis()
-                AppScanner(mContext, callback).scanApps(rootElement, selectedStorage)
+                val scanner = AppScanner(mContext, callback)
+                appScanner = scanner
+                scanner.scanApps(rootElement, selectedStorage)
                 Timber.tag(tag())
                     .e("Time: ${System.currentTimeMillis() - nowMulti} ms (AppScanner)")
 

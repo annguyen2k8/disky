@@ -6,35 +6,40 @@ import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import de.felixnuesse.disky.R
 import de.felixnuesse.disky.background.ScanService.Companion.SCAN_PROGRESSED
 import de.felixnuesse.disky.scanner.ScannerCallback
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
-class UpdateCallback(private var mContext: Context): ScannerCallback {
+class UpdateCallback(private var mContext: Context) : ScannerCallback {
 
     private var notificationUtils = NotificationUtils(mContext)
-    private var processedSize = 0L
-    private var lastReportedPercentage = 0
+    private val processedSize = AtomicLong(0L)
+    private val lastReportedPercentage = AtomicInteger(0)
+    @Volatile
     private var maxSize = 0L
 
+    private val foundLeafLastAction = AtomicLong(System.currentTimeMillis())
+    private val currentlyScanningLastAction = AtomicLong(System.currentTimeMillis())
 
-    private var foundLeafLastAction = System.currentTimeMillis()
-    private var currentlyScanningLastAction = System.currentTimeMillis()
+    companion object {
+        private const val THROTTLE_INTERVAL_MS = 150L
+    }
 
     override fun setMaxSize(totalSpace: Long) {
         maxSize = totalSpace
     }
 
     override fun currentlyScanning(item: String) {
-
         val now = System.currentTimeMillis()
-        if((now - currentlyScanningLastAction) < 100) {
-            //Log.e(tag(), "currentlyScanning, skip since last update is less than 100ms")
+        val prev = currentlyScanningLastAction.get()
+        if ((now - prev) < THROTTLE_INTERVAL_MS || !currentlyScanningLastAction.compareAndSet(prev, now)) {
             return
         }
 
-        currentlyScanningLastAction = System.currentTimeMillis()
-        val shorttext = mContext.getString(R.string.foreground_service_notification_short_message, lastReportedPercentage)
+        val currentPct = lastReportedPercentage.get()
+        val shorttext = mContext.getString(R.string.foreground_service_notification_short_message, currentPct)
         val longtext = mContext.getString(
             R.string.foreground_service_notification_long_message,
-            lastReportedPercentage,
+            currentPct,
             item
         )
 
@@ -42,22 +47,26 @@ class UpdateCallback(private var mContext: Context): ScannerCallback {
     }
 
     override fun foundLeaf(size: Long) {
-        processedSize += size
-        val perc = ((processedSize.div(maxSize.toFloat()))*100).toInt()
+        val newTotal = processedSize.addAndGet(size)
+        val total = maxSize
+        if (total <= 0L) return
 
+        val perc = ((newTotal.toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(0, 100)
         val now = System.currentTimeMillis()
-        if(perc != 100 && (now - foundLeafLastAction) < 100) {
-            // Log.e(tag(), "foundLeaf, skip since last update is less than 100ms")
+        val prevTime = foundLeafLastAction.get()
+
+        if (perc != 100 && (now - prevTime) < THROTTLE_INTERVAL_MS) {
             return
         }
-        foundLeafLastAction = System.currentTimeMillis()
+        if (perc != 100 && !foundLeafLastAction.compareAndSet(prevTime, now)) {
+            return
+        }
 
-        if(perc != lastReportedPercentage) {
-            lastReportedPercentage = perc
+        val prevPerc = lastReportedPercentage.get()
+        if (perc != prevPerc && lastReportedPercentage.compareAndSet(prevPerc, perc)) {
             val progress = Intent(SCAN_PROGRESSED)
             progress.putExtra(SCAN_PROGRESSED, perc)
             LocalBroadcastManager.getInstance(mContext).sendBroadcast(progress)
         }
-
     }
 }

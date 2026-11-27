@@ -213,10 +213,6 @@ class MainActivity : AppCompatActivity(), ChangeFolderCallback, ScanCompleteCall
         Timber.tag("POST_SCAN").e("Result US: ${result.used} ${readableFileSize(result.used)}")
         Timber.tag("POST_SCAN").e("Result PS: ${result.isPartialScan}")
         Timber.tag("POST_SCAN").e("Result RN: ${result.rootElement?.name}")
-        val s = android.text.format.Formatter.formatShortFileSize(this,
-            result.asJsonString().toByteArray().size.toLong()
-        )
-        Timber.tag("POST_SCAN").e("Result RN: $s")
 
         Timber.tag("POST_SCAN").e(
             "${result.scannedVolume} ${divOrMin(result.free, result.total)} ${result.used}"

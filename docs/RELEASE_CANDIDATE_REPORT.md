@@ -114,3 +114,11 @@ adb shell am start -W -n de.felixnuesse.disky/.MainActivity
 The codebase, regression suite, build configuration, and release tooling are ready for Release Candidate signing and acceptance testing, but production release cannot proceed until the maintainer:
 1. Generates/provisions the production release keystore and builds the production-signed `disky-release-v2.2.0.apk` using [RELEASE_SIGNING.md](RELEASE_SIGNING.md).
 2. Executes the **BLOCKED** on-device Android 16 installation, upgrade compatibility, `AppScanner` Binder IPC, `ScanService`, and `dumpsys gfxinfo` acceptance tests documented in [FINAL_ANDROID_QA_REPORT.md](FINAL_ANDROID_QA_REPORT.md).
+
+---
+
+## 7. Post-Acceptance Engineering Update
+
+- Enhanced `scripts/verify-release-apk.sh` to enforce `application-debuggable` rejection, manifest XML verification for `ScanService`/`ErrorCopyReceiver`, and zero bundled credential files inside the APK zip.
+- Added [ReleaseAcceptanceTest.kt](../app/src/test/java/de/felixnuesse/disky/ReleaseAcceptanceTest.kt) (bringing JVM regression coverage to `26/26` passing tests across 9 classes) and [DiskyHardeningInstrumentedTest.kt](../app/src/androidTest/java/de/felixnuesse/disky/DiskyHardeningInstrumentedTest.kt) (verified compilable via `assembleDebugAndroidTest`).
+- Published the consolidated acceptance evidence matrix in [FINAL_RELEASE_ACCEPTANCE_REPORT.md](FINAL_RELEASE_ACCEPTANCE_REPORT.md); final verdict remains **`BLOCKED BY MAINTAINER PREREQUISITES`**.

@@ -36,21 +36,35 @@ sha256sum "$APK_PATH"
 echo "=== AAPT2 Badging ==="
 BADGING=$(aapt2 dump badging "$APK_PATH")
 echo "$BADGING" | head -n 5
+if echo "$BADGING" | grep -q "application-debuggable"; then
+    echo "ERROR: Refusing debuggable APK ($APK_PATH) in release verification" >&2
+    exit 1
+fi
 echo "$BADGING" | grep -q "package: name='de.felixnuesse.disky'"
 echo "$BADGING" | grep -q "versionCode='15'"
 echo "$BADGING" | grep -q "versionName='2.2.0'"
 echo "$BADGING" | grep -q "minSdkVersion:'30'"
 echo "$BADGING" | grep -q "targetSdkVersion:'36'"
 
-echo "=== Manifest Permissions ==="
+echo "=== Manifest Permissions & Components ==="
 aapt2 dump permissions "$APK_PATH"
+XMLTREE=$(aapt2 dump xmltree "$APK_PATH" --file AndroidManifest.xml)
+echo "$XMLTREE" | grep -q "de.felixnuesse.disky.background.ScanService"
+echo "$XMLTREE" | grep -q "de.felixnuesse.disky.background.ErrorCopyReceiver"
+echo "$XMLTREE" | grep -q "de.felixnuesse.disky.background.ACTION_COPY_ERROR"
 
-echo "=== Release DEX Verification ==="
+echo "=== Release DEX & Credential Hygiene Verification ==="
 python3 - "$APK_PATH" <<'PY'
 import sys, zipfile
 apk = sys.argv[1]
+forbidden_suffixes = (".keystore", ".jks", ".p12", ".pfx", "signing.properties", "keystore.properties")
 with zipfile.ZipFile(apk) as z:
-    dex = b"".join(z.read(n) for n in z.namelist() if n.endswith(".dex"))
+    names = z.namelist()
+    leaked = [n for n in names if n.lower().endswith(forbidden_suffixes)]
+    if leaked:
+        print("ERROR: Forbidden credential/keystore files packaged in APK:", leaked, file=sys.stderr)
+        sys.exit(1)
+    dex = b"".join(z.read(n) for n in names if n.endswith(".dex"))
 required = [
     b"Lde/felixnuesse/disky/background/ErrorCopyReceiver;",
     b"Lde/felixnuesse/disky/background/ScanService;",
@@ -64,7 +78,7 @@ missing = [c.decode() for c in required if c not in dex]
 if missing:
     print("ERROR: Missing classes in DEX:", missing, file=sys.stderr)
     sys.exit(1)
-print("DEX verification passed for", len(required), "classes.")
+print("DEX verification passed for", len(required), "classes; zero bundled credentials.")
 PY
 
 echo "=== Signature Verification ==="

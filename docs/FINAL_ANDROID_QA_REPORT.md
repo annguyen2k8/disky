@@ -240,3 +240,10 @@ Following the QA finding (`QA-1`: unsigned `disky-release-v2.2.0.apk`), secure r
 - Added [CHANGELOG.md](../CHANGELOG.md), expanded [RELEASE_SIGNING.md](RELEASE_SIGNING.md) with backup/recovery/rotation procedures, and compiled the final readiness matrix in [RELEASE_CANDIDATE_REPORT.md](RELEASE_CANDIDATE_REPORT.md).
 - Re-ran `testDebugUnitTest --rerun-tasks lintDebug assembleRelease -PallowUnsignedRelease=true --offline`: `BUILD SUCCESSFUL in 6m 23s` (`22/22` unit tests, `0` lint errors, unsigned RC `disky-release-v2.2.0.apk` SHA-256 `a2d0b7898c33cda3a3698022881f1d265b57fb04af59189bcb821f3204e8bafd`).
 - Overall RC release gate status: **`BLOCKED BY MAINTAINER PREREQUISITES`** (pending maintainer production keystore provisioning and on-device `adb` acceptance/upgrade verification).
+
+---
+
+## 14. Final Release Acceptance Alignment
+
+- JVM regression suite expanded to `26/26` passing tests with `ReleaseAcceptanceTest.kt`, and `DiskyHardeningInstrumentedTest.kt` was added and compiled (`assembleDebugAndroidTest`).
+- Consolidated `VERIFIED` / `FAILED` / `BLOCKED` / `NOT APPLICABLE` acceptance results and unsigned artifact SHA-256 (`d399aace50cf3ca7bab92e060894700ec124a7f1e698effa6560fbd060e3ab85`) are recorded in [FINAL_RELEASE_ACCEPTANCE_REPORT.md](FINAL_RELEASE_ACCEPTANCE_REPORT.md).

@@ -93,3 +93,30 @@ aapt2 dump permissions app/build/outputs/apk/release/disky-release-v2.2.0.apk
 # 3. Record release APK SHA-256 checksum
 sha256sum app/build/outputs/apk/release/disky-release-v2.2.0.apk
 ```
+
+---
+
+## 6. Automated Release Artifact Verification Script
+
+Use `scripts/verify-release-apk.sh` to enforce reproducible artifact checks (`sha256sum`, `aapt2 dump badging`, `aapt2 dump permissions`, DEX class presence, rejection of debug APKs, and `apksigner verify --verbose --print-certs`):
+
+```bash
+# Verify a signed release APK (fails if unsigned or debug-named)
+bash scripts/verify-release-apk.sh app/build/outputs/apk/release/disky-release-v2.2.0.apk
+
+# Verify an explicit unsigned local/F-Droid APK build
+bash scripts/verify-release-apk.sh --allow-unsigned app/build/outputs/apk/release/disky-release-v2.2.0.apk
+```
+
+---
+
+## 7. Backup, Recovery & Key Rotation Policy
+
+- **Offline Encrypted Backup:** Store at least two encrypted backups of `disky-release.p12` (e.g., hardware-encrypted USB / password manager vault) in physically separate locations.
+- **Credential Separation:** Never store the keystore file and its passwords (`DISKY_RELEASE_STORE_PASSWORD`, `DISKY_RELEASE_KEY_PASSWORD`) in the same repository, build log, or plaintext configuration file. In CI/CD, inject them strictly as masked secret variables.
+- **Certificate Fingerprint Verification:** Record the production certificate's SHA-256 fingerprint immediately upon generation:
+  ```bash
+  keytool -list -v -keystore /secure/path/disky-release.p12 -alias disky_release | grep -E "SHA256:|Owner:|Valid"
+  ```
+  Verify that `apksigner verify --print-certs` output on every release candidate matches that recorded SHA-256 digest before distribution.
+- **Compromise or Rotation (`APK Signature Scheme v3`):** `app/build.gradle.kts` enables v1, v2, and v3 signing. If key rotation becomes necessary on Android 9+ (`minSdk = 30`), generate a signing certificate lineage with `apksigner rotate` using the original signing key before retiring the old key; without the original key or lineage, existing users cannot perform an in-place upgrade.

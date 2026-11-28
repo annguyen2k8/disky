@@ -231,3 +231,12 @@ Following the QA finding (`QA-1`: unsigned `disky-release-v2.2.0.apk`), secure r
 
 ### 12.3. Updated Verdict & Remaining Limitations
 - **Updated Verdict:** **`CONDITIONAL PASS`** (`QA-1` release signing pipeline defect is resolved and verified; production readiness remains conditional on (1) maintainer provisioning a real production keystore using [RELEASE_SIGNING.md](RELEASE_SIGNING.md), and (2) executing the **BLOCKED** `adb` installation, upgrade, Binder IPC, `ScanService`, and `dumpsys gfxinfo` checks on an Android 16 device).
+
+---
+
+## 13. Release Candidate Engineering Check (`a1ea84e` -> RC)
+
+- Added `scripts/verify-release-apk.sh` for reproducible validation of release APK identity, DEX contents, and signature state (rejects debug APKs and unsigned release APKs unless `--allow-unsigned` is passed).
+- Added [CHANGELOG.md](../CHANGELOG.md), expanded [RELEASE_SIGNING.md](RELEASE_SIGNING.md) with backup/recovery/rotation procedures, and compiled the final readiness matrix in [RELEASE_CANDIDATE_REPORT.md](RELEASE_CANDIDATE_REPORT.md).
+- Re-ran `testDebugUnitTest --rerun-tasks lintDebug assembleRelease -PallowUnsignedRelease=true --offline`: `BUILD SUCCESSFUL in 6m 23s` (`22/22` unit tests, `0` lint errors, unsigned RC `disky-release-v2.2.0.apk` SHA-256 `a2d0b7898c33cda3a3698022881f1d265b57fb04af59189bcb821f3204e8bafd`).
+- Overall RC release gate status: **`BLOCKED BY MAINTAINER PREREQUISITES`** (pending maintainer production keystore provisioning and on-device `adb` acceptance/upgrade verification).

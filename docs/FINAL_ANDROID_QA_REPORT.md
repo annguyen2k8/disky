@@ -247,3 +247,11 @@ Following the QA finding (`QA-1`: unsigned `disky-release-v2.2.0.apk`), secure r
 
 - JVM regression suite expanded to `26/26` passing tests with `ReleaseAcceptanceTest.kt`, and `DiskyHardeningInstrumentedTest.kt` was added and compiled (`assembleDebugAndroidTest`).
 - Consolidated `VERIFIED` / `FAILED` / `BLOCKED` / `NOT APPLICABLE` acceptance results and unsigned artifact SHA-256 (`d399aace50cf3ca7bab92e060894700ec124a7f1e698effa6560fbd060e3ab85`) are recorded in [FINAL_RELEASE_ACCEPTANCE_REPORT.md](FINAL_RELEASE_ACCEPTANCE_REPORT.md).
+
+---
+
+## 15. Private Fork Release Signing Update
+
+- Provisioned dedicated private PKCS12 keystore outside Git (`CN=Disky Private Release, O=annguyen2k8, C=VN`, cert SHA-256 `b83f8a5475177269d4e461e0640e6d49dc87ecf299f9345c65a7d1f8d69026aa`).
+- Built and verified signed `disky-release-v2.2.0.apk` (`14,350,997` bytes, SHA-256 `79565b461f2d21deabc0ad648b03c6e1abcf719f83607880b2735feef2059afc`) via `scripts/verify-release-apk.sh`, and copied to `/storage/emulated/0/Download/Disky-v2.2.0.apk`.
+- Unsigned release safeguards verified intact when signing env vars are unset.

@@ -120,3 +120,31 @@ bash scripts/verify-release-apk.sh --allow-unsigned app/build/outputs/apk/releas
   ```
   Verify that `apksigner verify --print-certs` output on every release candidate matches that recorded SHA-256 digest before distribution.
 - **Compromise or Rotation (`APK Signature Scheme v3`):** `app/build.gradle.kts` enables v1, v2, and v3 signing. If key rotation becomes necessary on Android 9+ (`minSdk = 30`), generate a signing certificate lineage with `apksigner rotate` using the original signing key before retiring the old key; without the original key or lineage, existing users cannot perform an in-place upgrade.
+
+---
+
+## 8. Private Fork Signing Identity & Rebuilding (`annguyen2k8/disky`)
+
+A dedicated private PKCS12 keystore (4096-bit RSA, validity 10,000 days, alias `disky_release`) has been provisioned **outside the repository** with restricted filesystem permissions (`0700` directory, `0600` keystore and environment file) so that future `annguyen2k8/disky` releases can upgrade in-place seamlessly:
+
+- **Keystore Path (Outside Git):** `~/.android/keystores/disky-private-release.p12`
+- **Credential Loader File (Outside Git, `chmod 600`):** `~/.android/keystores/disky-signing.env`
+- **Signer Certificate DN:** `CN=Disky Private Release, O=annguyen2k8, C=VN`
+- **Certificate SHA-256 Fingerprint:** `b83f8a5475177269d4e461e0640e6d49dc87ecf299f9345c65a7d1f8d69026aa`
+- **Public Key SHA-256 Digest:** `005fbf55ed1da0309e7bb4c66f9aa4aa4565a944e4fabda6efaecf6d9377ecf5`
+- **Verified Signed `v2.2.0` APK (`14,350,997` bytes) SHA-256:** `79565b461f2d21deabc0ad648b03c6e1abcf719f83607880b2735feef2059afc`
+
+### Rebuilding Future Signed Releases Locally
+```bash
+set -a
+. ~/.android/keystores/disky-signing.env
+set +a
+./gradlew assembleRelease
+bash scripts/verify-release-apk.sh app/build/outputs/apk/release/disky-release-v2.2.0.apk
+```
+*(Never print or commit `disky-signing.env` or `disky-private-release.p12`. Running `./gradlew assembleRelease` without sourcing `disky-signing.env` continues to fail safely unless `-PallowUnsignedRelease=true` is passed.)*
+
+### Backup & Recovery Procedure
+1. Copy `~/.android/keystores/disky-private-release.p12` and `~/.android/keystores/disky-signing.env` onto encrypted offline storage (e.g., encrypted USB drive and password manager attachment).
+2. Store the keystore passwords separately from any source repository backups.
+3. To restore on a new machine, place `disky-private-release.p12` back under `~/.android/keystores/` with `chmod 600`, restore the `DISKY_RELEASE_*` environment variables, and confirm `apksigner verify --print-certs` reports `b83f8a5475177269d4e461e0640e6d49dc87ecf299f9345c65a7d1f8d69026aa`.

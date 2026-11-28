@@ -122,3 +122,11 @@ The codebase, regression suite, build configuration, and release tooling are rea
 - Enhanced `scripts/verify-release-apk.sh` to enforce `application-debuggable` rejection, manifest XML verification for `ScanService`/`ErrorCopyReceiver`, and zero bundled credential files inside the APK zip.
 - Added [ReleaseAcceptanceTest.kt](../app/src/test/java/de/felixnuesse/disky/ReleaseAcceptanceTest.kt) (bringing JVM regression coverage to `26/26` passing tests across 9 classes) and [DiskyHardeningInstrumentedTest.kt](../app/src/androidTest/java/de/felixnuesse/disky/DiskyHardeningInstrumentedTest.kt) (verified compilable via `assembleDebugAndroidTest`).
 - Published the consolidated acceptance evidence matrix in [FINAL_RELEASE_ACCEPTANCE_REPORT.md](FINAL_RELEASE_ACCEPTANCE_REPORT.md); final verdict remains **`BLOCKED BY MAINTAINER PREREQUISITES`**.
+
+---
+
+## 8. Private Fork Signing Update
+
+- Dedicated private PKCS12 signing keystore provisioned outside Git (`~/.android/keystores/disky-private-release.p12`; cert SHA-256 `b83f8a5475177269d4e461e0640e6d49dc87ecf299f9345c65a7d1f8d69026aa`).
+- Signed release APK built and verified (`14,350,997` bytes, SHA-256 `79565b461f2d21deabc0ad648b03c6e1abcf719f83607880b2735feef2059afc`, APK Signature Scheme v3) and copied to `/storage/emulated/0/Download/Disky-v2.2.0.apk`.
+- Updated RC status: **`READY FOR RELEASE CANDIDATE TESTING`** (awaiting manual installation and device acceptance testing of `Disky-v2.2.0.apk` on the device).
